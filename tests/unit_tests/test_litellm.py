@@ -544,11 +544,134 @@ def test_convert_message_to_dict_strips_thinking_blocks() -> None:
     )
     d = _convert_message_to_dict(msg)
 
-    types = [block.get("type") for block in d["content"]]
-    assert "thinking" not in types
-    assert "redacted_thinking" not in types
-    assert {"type": "text", "text": "hello"} in d["content"]
+    # After stripping thinking blocks, content collapses to a plain string
+    # when only a single text block remains (instead of a list).
+    assert d["content"] == "hello"
     assert d["reasoning_content"] == "internal reasoning"
+
+
+def test_convert_message_to_dict_collapses_single_text_block_to_string() -> None:
+    """A list content containing exactly one text block should collapse to
+    a plain string after thinking/tool blocks are stripped.  Some
+    OpenAI-compatible providers reject content arrays that hold only text."""
+
+    # Simulate the content that _inject_reasoning_content_into_content produces
+    msg = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "let me think"},
+            {"type": "text", "text": "the answer"},
+        ],
+        additional_kwargs={"reasoning_content": "let me think"},
+    )
+    d = _convert_message_to_dict(msg)
+    assert isinstance(d["content"], str)
+    assert d["content"] == "the answer"
+
+
+def test_convert_message_to_dict_keeps_multimodal_content_as_list() -> None:
+    """When content contains more than just a single text block (e.g. an
+    image_url alongside text), the result must stay as a list — it cannot
+    be collapsed to a plain string."""
+
+    msg = AIMessage(
+        content=[
+            {"type": "text", "text": "see this image"},
+            {"type": "image_url", "image_url": {"url": "https://example.com/img.png"}},
+        ],
+    )
+    d = _convert_message_to_dict(msg)
+    assert isinstance(d["content"], list)
+    assert len(d["content"]) == 2
+
+
+def test_convert_message_to_dict_empty_content_after_thinking_strip() -> None:
+    """When only thinking blocks exist (no text), content should collapse to
+    an empty string, not an empty list."""
+
+    msg = AIMessage(
+        content=_inject_reasoning_content_into_content("", "only thinking"),
+        additional_kwargs={"reasoning_content": "only thinking"},
+    )
+    d = _convert_message_to_dict(msg)
+    assert d["content"] == ""
+    assert d["reasoning_content"] == "only thinking"
+
+
+def test_convert_message_to_dict_forwards_provider_specific_fields() -> None:
+    """provider_specific_fields (e.g. Vertex AI grounding metadata) stored in
+    additional_kwargs must be forwarded so round-trip conversions preserve
+    provider-specific data."""
+
+    msg = AIMessage(
+        content="The Earth orbits the Sun",
+        additional_kwargs={
+            "provider_specific_fields": {
+                "grounding_metadata": {
+                    "search_queries": ["Earth orbit"],
+                    "grounding_supports": [{"segment": "The Earth orbits"}],
+                },
+            },
+        },
+    )
+    d = _convert_message_to_dict(msg)
+    assert "provider_specific_fields" in d
+    assert "grounding_metadata" in d["provider_specific_fields"]
+
+
+def test_convert_message_to_dict_string_content_preserved() -> None:
+    """When AIMessage content is a plain string (no thinking involved),
+    it should pass through unchanged — not wrapped in a list."""
+
+    msg = AIMessage(content="Hello world")
+    d = _convert_message_to_dict(msg)
+    assert d["content"] == "Hello world"
+    assert isinstance(d["content"], str)
+
+
+def test_convert_message_to_dict_round_trip_preserves_reasoning_content() -> None:
+    """Full round-trip: _convert_dict_to_message → _convert_message_to_dict
+    must preserve reasoning_content and collapse content back to a string."""
+
+    original = {
+        "role": "assistant",
+        "content": "The answer is 42.",
+        "reasoning_content": "Step 1: analyze the question...",
+    }
+    msg = _convert_dict_to_message(original)
+    assert isinstance(msg, AIMessage)
+
+    d = _convert_message_to_dict(msg)
+    assert isinstance(d["content"], str)
+    assert d["content"] == "The answer is 42."
+    assert d["reasoning_content"] == "Step 1: analyze the question..."
+    assert d["role"] == "assistant"
+
+
+def test_convert_message_to_dict_round_trip_with_tool_calls_and_reasoning() -> None:
+    """Round-trip with both reasoning_content and tool_calls should produce a
+    valid dict with content as a string, tool_calls in OpenAI format, and
+    reasoning_content forwarded."""
+
+    original = {
+        "role": "assistant",
+        "content": "Let me search for that.",
+        "reasoning_content": "I need to use the search tool.",
+        "tool_calls": [
+            {
+                "id": "call_abc",
+                "type": "function",
+                "function": {"name": "search", "arguments": '{"query": "test"}'},
+            }
+        ],
+    }
+    msg = _convert_dict_to_message(original)
+    assert isinstance(msg, AIMessage)
+
+    d = _convert_message_to_dict(msg)
+    assert isinstance(d["content"], str)
+    assert "tool_calls" in d
+    assert d["tool_calls"][0]["function"]["name"] == "search"
+    assert d["reasoning_content"] == "I need to use the search tool."
 
 def test_client_params_does_not_mutate_litellm_globals() -> None:
     """_client_params must not write instance config to litellm module globals. Fixes #132."""

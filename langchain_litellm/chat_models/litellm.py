@@ -355,6 +355,17 @@ def _convert_message_to_dict(message: BaseMessage) -> dict:
         # provider doesn't receive an empty list.
         content = new_content or ""
 
+        # Collapse a single-element text-only list back to a plain string.
+        # After stripping thinking/tool_use blocks, we may end up with
+        # [{"type": "text", "text": "Hello"}] — but the original API
+        # response had content as a plain string.  Keeping it as a list
+        # is unnecessary, verbose, and some OpenAI-compatible providers
+        # don't handle content arrays containing only text blocks.
+        if isinstance(content, list) and len(content) == 1:
+            item = content[0]
+            if isinstance(item, dict) and item.get("type") == "text" and "text" in item:
+                content = item["text"]
+
     # Initialize the message dictionary with the processed content
     message_dict: Dict[str, Any] = {"content": content}
 
@@ -378,6 +389,10 @@ def _convert_message_to_dict(message: BaseMessage) -> dict:
         # Anthropic while leaving OpenAI-bound messages clean.
         if "reasoning_content" in message.additional_kwargs:
             message_dict["reasoning_content"] = message.additional_kwargs["reasoning_content"]
+        # Forward provider_specific_fields (e.g. Vertex AI grounding
+        # metadata) so they survive round-trip conversions.
+        if "provider_specific_fields" in message.additional_kwargs:
+            message_dict["provider_specific_fields"] = message.additional_kwargs["provider_specific_fields"]
     elif isinstance(message, SystemMessage):
         message_dict["role"] = "system"
     elif isinstance(message, FunctionMessage):
